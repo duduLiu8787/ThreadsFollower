@@ -1,7 +1,6 @@
 import json
 import os
 import re
-import time
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -12,7 +11,6 @@ from playwright.sync_api import sync_playwright
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # --- Configuration ---
-SCRAPE_INTERVAL_SECONDS = 30 * 60  # 30 minutes
 SENT_POSTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sent_posts.json")
 SCREENSHOTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
 
@@ -451,21 +449,8 @@ def run_once():
 
 
 def main():
-    """Run the scraper in a loop every 30 minutes."""
-    print("Threads Scraper started")
-    print(f"Interval: {SCRAPE_INTERVAL_SECONDS // 60} minutes")
-    print(f"Targets file: {TARGET_FILE}")
-    print(f"State file: {SENT_POSTS_FILE}")
-    print(f"Screenshots dir: {SCREENSHOTS_DIR}")
-
-    while True:
-        try:
-            run_once()
-        except Exception as e:
-            print(f"Error in scrape cycle: {e}")
-
-        print(f"\nNext run in {SCRAPE_INTERVAL_SECONDS // 60} minutes...")
-        time.sleep(SCRAPE_INTERVAL_SECONDS)
+    """Run a single scrape cycle. Use cron for scheduling."""
+    run_once()
 
 
 if __name__ == "__main__":
