@@ -435,7 +435,7 @@ def run_once():
 
                     if taken:
                         # Stub: send to Telegram
-                        send_telegram_photo(filepath, caption=f"@{username}: {post_url}")
+                        send_telegram_photo(filepath, caption=f"小z寶寶更新了🥰😍😘❤️💖:\n{post_url}")
 
                     # Mark as processed regardless (avoid retrying skipped posts)
                     sent_posts[username].append(post_id)
