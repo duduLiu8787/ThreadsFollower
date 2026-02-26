@@ -1,0 +1,6 @@
+venv/
+screenshots/
+sent_posts.json
+.env
+reference/
+__pycache__/
