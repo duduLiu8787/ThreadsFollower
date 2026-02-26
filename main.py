@@ -298,6 +298,53 @@ def take_post_screenshot(page, post_url, filepath, username):
             // 6. Remove trailing empty space / footer
             const footer = document.querySelector('footer');
             if (footer) footer.remove();
+
+            // 7. Remove feed continuation (target's other posts shown below the thread)
+            //    When viewing a single post, Threads may show more of the user's posts
+            //    below the current thread. Detect and remove them.
+            if (isTargetOwnPost) {
+                const pidMatch = window.location.pathname.match(/\/post\/([^/?#]+)/);
+                if (pidMatch) {
+                    const currentPid = pidMatch[1];
+                    const postLink = document.querySelector('a[href*="/post/' + currentPid + '"]');
+                    if (postLink) {
+                        let el = postLink;
+                        for (let i = 0; i < 30; i++) {
+                            if (!el.parentElement || el.parentElement === document.body) break;
+                            const parent = el.parentElement;
+                            const siblings = Array.from(parent.children);
+                            const elIdx = siblings.indexOf(el);
+
+                            if (elIdx >= 0 && elIdx < siblings.length - 1) {
+                                // Check if following siblings contain links to different
+                                // posts by the target user (feed continuation)
+                                let hasFeed = false;
+                                for (let j = elIdx + 1; j < siblings.length; j++) {
+                                    const links = siblings[j].querySelectorAll(
+                                        'a[href*="/@' + username + '/post/"]'
+                                    );
+                                    for (const lnk of links) {
+                                        if (!(lnk.getAttribute('href') || '').includes(currentPid)) {
+                                            hasFeed = true;
+                                            break;
+                                        }
+                                    }
+                                    if (hasFeed) break;
+                                }
+
+                                // Height check: ensure we're at thread level, not reply level
+                                if (hasFeed && el.getBoundingClientRect().height > 400) {
+                                    for (let j = siblings.length - 1; j > elIdx; j--) {
+                                        siblings[j].remove();
+                                    }
+                                    break;
+                                }
+                            }
+                            el = parent;
+                        }
+                    }
+                }
+            }
         }
     """, username)
     page.wait_for_timeout(500)
