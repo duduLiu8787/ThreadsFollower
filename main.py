@@ -317,11 +317,11 @@ def take_post_screenshot(page, post_url, filepath, username):
 
                             if (elIdx >= 0 && elIdx < siblings.length - 1) {
                                 // Check if following siblings contain links to different
-                                // posts by the target user (feed continuation)
+                                // posts by any user (feed continuation)
                                 let hasFeed = false;
                                 for (let j = elIdx + 1; j < siblings.length; j++) {
                                     const links = siblings[j].querySelectorAll(
-                                        'a[href*="/@' + username + '/post/"]'
+                                        'a[href*="/post/"]'
                                     );
                                     for (const lnk of links) {
                                         if (!(lnk.getAttribute('href') || '').includes(currentPid)) {
