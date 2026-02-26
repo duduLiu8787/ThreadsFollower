@@ -299,10 +299,10 @@ def take_post_screenshot(page, post_url, filepath, username):
             const footer = document.querySelector('footer');
             if (footer) footer.remove();
 
-            // 7. Remove feed continuation (target's other posts shown below the thread)
-            //    When viewing a single post, Threads may show more of the user's posts
+            // 7. Remove feed continuation (other posts shown below the thread)
+            //    When viewing a single post, Threads may show more posts
             //    below the current thread. Detect and remove them.
-            if (isTargetOwnPost) {
+            {
                 const pidMatch = window.location.pathname.match(/\/post\/([^/?#]+)/);
                 if (pidMatch) {
                     const currentPid = pidMatch[1];
