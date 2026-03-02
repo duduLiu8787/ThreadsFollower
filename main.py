@@ -1,6 +1,9 @@
+import fcntl
 import json
 import os
 import re
+import sys
+import time
 from datetime import datetime
 from urllib.parse import urlparse
 
@@ -13,6 +16,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 # --- Configuration ---
 SENT_POSTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sent_posts.json")
 SCREENSHOTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
+LOCK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".zelpha.lock")
 
 # Telegram
 TELEGRAM_ENABLED = os.environ.get("TELEGRAM_ENABLED", "false").lower() == "true"
@@ -384,27 +388,69 @@ def take_post_screenshot(page, post_url, filepath, username):
     return True
 
 
-# --- Telegram (stubbed) ---
-def send_telegram_photo(photo_path, caption=""):
-    """Send a photo to Telegram. Currently disabled."""
+# --- Telegram ---
+_last_telegram_send = 0.0
+TELEGRAM_MIN_INTERVAL = 3  # seconds between messages to avoid rate limits
+
+
+def _telegram_post(url, data, files_factory, max_retries=3):
+    """Send a request to Telegram API with rate limiting and retry on 429."""
+    global _last_telegram_send
     if not TELEGRAM_ENABLED:
         return
     import requests
+
+    # Enforce minimum interval between sends
+    elapsed = time.time() - _last_telegram_send
+    if elapsed < TELEGRAM_MIN_INTERVAL:
+        time.sleep(TELEGRAM_MIN_INTERVAL - elapsed)
+
+    for attempt in range(max_retries):
+        with files_factory() as f:
+            resp = requests.post(url, data=data, files=f, timeout=30)
+        _last_telegram_send = time.time()
+
+        if resp.status_code == 200:
+            return
+        if resp.status_code == 429:
+            retry_after = resp.json().get("parameters", {}).get("retry_after", 10)
+            print(f"    Telegram rate limited, waiting {retry_after}s (attempt {attempt + 1}/{max_retries})")
+            time.sleep(retry_after)
+            continue
+        print(f"    Telegram API error {resp.status_code}: {resp.text}")
+        return
+
+    print(f"    Telegram send failed after {max_retries} retries")
+
+
+def send_telegram_photo(photo_path, caption=""):
+    """Send a photo to Telegram with rate limiting."""
+    import contextlib
+
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendPhoto"
     data = {"chat_id": TELEGRAM_CHAT_ID, "caption": caption}
-    with open(photo_path, "rb") as photo:
-        requests.post(url, data=data, files={"photo": photo})
+
+    @contextlib.contextmanager
+    def files_factory():
+        with open(photo_path, "rb") as photo:
+            yield {"photo": photo}
+
+    _telegram_post(url, data, files_factory)
 
 
 def send_telegram_document(file_path, caption=""):
-    """Send a document to Telegram. Currently disabled."""
-    if not TELEGRAM_ENABLED:
-        return
-    import requests
+    """Send a document to Telegram with rate limiting."""
+    import contextlib
+
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendDocument"
     data = {"chat_id": TELEGRAM_CHAT_ID, "caption": caption}
-    with open(file_path, "rb") as doc:
-        requests.post(url, data=data, files={"document": doc})
+
+    @contextlib.contextmanager
+    def files_factory():
+        with open(file_path, "rb") as doc:
+            yield {"document": doc}
+
+    _telegram_post(url, data, files_factory)
 
 
 # --- Main scrape cycle ---
@@ -479,16 +525,16 @@ def run_once():
 
                 try:
                     taken = take_post_screenshot(page, post_url, filepath, username)
-
-                    if taken:
-                        # Stub: send to Telegram
-                        send_telegram_photo(filepath, caption=f"小z寶寶更新了🥰😍😘❤️💖:\n{post_url}")
-
-                    # Mark as processed regardless (avoid retrying skipped posts)
-                    sent_posts[username].append(post_id)
-                    save_sent_posts(sent_posts)
                 except Exception as e:
-                    print(f"    Error processing {post_url}: {e}")
+                    print(f"    Error screenshotting {post_url}: {e}")
+                    taken = False
+
+                # Mark as processed BEFORE telegram send to avoid duplicate pushes on retry
+                sent_posts[username].append(post_id)
+                save_sent_posts(sent_posts)
+
+                if taken:
+                    send_telegram_photo(filepath, caption=f"小z寶寶更新了🥰😍😘❤️💖:\n{post_url}")
 
         browser.close()
 
@@ -496,8 +542,18 @@ def run_once():
 
 
 def main():
-    """Run a single scrape cycle. Use cron for scheduling."""
-    run_once()
+    """Run a single scrape cycle with file lock to prevent concurrent execution."""
+    lock_fp = open(LOCK_FILE, "w")
+    try:
+        fcntl.flock(lock_fp, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("Another instance is already running. Exiting.")
+        sys.exit(0)
+    try:
+        run_once()
+    finally:
+        fcntl.flock(lock_fp, fcntl.LOCK_UN)
+        lock_fp.close()
 
 
 if __name__ == "__main__":
