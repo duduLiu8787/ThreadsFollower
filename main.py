@@ -14,9 +14,15 @@ from playwright.sync_api import sync_playwright
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
 
 # --- Configuration ---
-SENT_POSTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sent_posts.json")
-SCREENSHOTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "screenshots")
-LOCK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".zelpha.lock")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SENT_POSTS_FILE = os.path.join(SCRIPT_DIR, "sent_posts.json")
+SCREENSHOTS_DIR = os.path.join(SCRIPT_DIR, "screenshots")
+LOCK_FILE = os.path.join(SCRIPT_DIR, ".zelpha.lock")
+CLEAN_POST_JS_FILE = os.path.join(SCRIPT_DIR, "clean_post.js")
+
+# Load the DOM cleanup script once at import time.
+with open(CLEAN_POST_JS_FILE, "r", encoding="utf-8") as _f:
+    CLEAN_POST_JS = _f.read()
 
 # Telegram
 TELEGRAM_ENABLED = os.environ.get("TELEGRAM_ENABLED", "false").lower() == "true"
@@ -151,207 +157,26 @@ def take_post_screenshot(page, post_url, filepath, username):
         print(f"    Skipped: @{username} not found on page")
         return False
 
-    # Clean up DOM for a focused screenshot
-    page.evaluate("""
-        (username) => {
-            // 1. Remove "Open Threads" promo modals
-            let removed = true;
-            while (removed) {
-                removed = false;
-                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-                while (walker.nextNode()) {
-                    if (walker.currentNode.textContent.trim() === 'Open Threads') {
-                        let el = walker.currentNode.parentElement;
-                        while (el && el.parentElement && el.parentElement !== document.body) {
-                            const parent = el.parentElement;
-                            const rect = parent.getBoundingClientRect();
-                            if (rect.height >= 900 && parent.children.length > 2) break;
-                            el = parent;
-                        }
-                        el.remove();
-                        removed = true;
-                        break;
-                    }
-                }
-            }
-
-            // 2. Handle fixed-position elements:
-            //    - The main content lives in a fixed div (height ~932px).
-            //      Change it to position:static so full_page screenshot works.
-            //    - Remove all other fixed elements (banners, navs, overlays).
-            document.querySelectorAll('*').forEach(el => {
-                const style = window.getComputedStyle(el);
-                if (style.position !== 'fixed') return;
-                const rect = el.getBoundingClientRect();
-                const text = (el.textContent || '').trim();
-                if (rect.height >= 900 && text.length > 100) {
-                    // Main content container — unfix it so content flows naturally
-                    el.style.position = 'static';
-                    el.style.height = 'auto';
-                    el.style.overflow = 'visible';
-                    // Also unfix scrollable ancestors
-                    let p = el;
-                    while (p) {
-                        if (window.getComputedStyle(p).overflow !== 'visible') {
-                            p.style.overflow = 'visible';
-                            p.style.height = 'auto';
-                        }
-                        p = p.parentElement;
-                    }
-                    return;
-                }
-                el.remove();
-            });
-
-            // 3. Remove "Related threads" section and everything after it
-            const allText = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-            while (allText.nextNode()) {
-                if (allText.currentNode.textContent.trim() === 'Related threads') {
-                    let section = allText.currentNode.parentElement;
-                    // Walk up to find a significant container
-                    while (section && section.parentElement) {
-                        const rect = section.getBoundingClientRect();
-                        if (rect.width > 300) break;
-                        section = section.parentElement;
-                    }
-                    // Remove this element and all following siblings
-                    while (section) {
-                        const next = section.nextElementSibling;
-                        section.remove();
-                        section = next;
-                    }
-                    break;
-                }
-            }
-
-            // 4. Remove "Log in to see more replies", "More replies to ...", etc.
-            document.querySelectorAll('*').forEach(el => {
-                const text = (el.textContent || '').trim();
-                if (text.startsWith('Log in to see more replies')
-                    || text.startsWith('More replies to ')
-                    || text.startsWith('More replies')) {
-                    let container = el;
-                    while (container && container.parentElement) {
-                        const rect = container.getBoundingClientRect();
-                        if (rect.width > 300) break;
-                        container = container.parentElement;
-                    }
-                    container.remove();
-                }
-            });
-
-            // 5. Remove third-party replies that don't involve the target
-            //    Check if the OP (first post on page) is by the target.
-            //    If OP is someone else, it's a reply scenario → filter third parties.
-            const firstProfileLink = document.querySelector('a[href^="/@"] img');
-            let opUsername = '';
-            if (firstProfileLink) {
-                const link = firstProfileLink.closest('a');
-                if (link) opUsername = (link.getAttribute('href') || '').replace('/@', '');
-            }
-            const isTargetOwnPost = opUsername === username;
-
-            if (!isTargetOwnPost) {
-                // This is someone else's post where the target replied.
-                // Keep only: OP (first block) + blocks containing the target.
-                // Strategy: find the target's avatar link, walk up to the main
-                // container, then hide sibling blocks that don't involve the target.
-
-                const targetAvatar = document.querySelector(
-                    'a[href="/@' + username + '"] img'
-                );
-                if (targetAvatar) {
-                    // Walk up from the target's avatar to find the main thread container.
-                    // The main container has 3+ children where the first child is the OP
-                    // (tall element, typically > 200px). Skip small intermediate containers
-                    // (like the reply block's own internal structure).
-                    let el = targetAvatar;
-                    let mainContainer = null;
-                    let targetBlock = null;
-                    for (let i = 0; i < 25; i++) {
-                        el = el.parentElement;
-                        if (!el || !el.parentElement) break;
-                        const parent = el.parentElement;
-                        if (parent.children.length >= 3) {
-                            const firstChild = parent.children[0];
-                            const firstHeight = firstChild.getBoundingClientRect().height;
-                            // The OP block is typically tall (> 100px)
-                            // Skip small containers (individual reply internals)
-                            if (firstHeight > 100) {
-                                mainContainer = parent;
-                                targetBlock = el;
-                                break;
-                            }
-                        }
-                    }
-                    if (mainContainer) {
-                        Array.from(mainContainer.children).forEach((child, idx) => {
-                            if (idx === 0) return;  // keep OP
-                            // Keep if it contains a link to the target
-                            const hasTarget = child.querySelector(
-                                'a[href="/@' + username + '"]'
-                            );
-                            if (!hasTarget) {
-                                child.style.display = 'none';
-                            }
-                        });
-                    }
-                }
-            }
-
-            // 6. Remove trailing empty space / footer
-            const footer = document.querySelector('footer');
-            if (footer) footer.remove();
-
-            // 7. Remove feed continuation (other posts shown below the thread)
-            //    When viewing a single post, Threads may show more posts
-            //    below the current thread. Detect and remove them.
-            {
-                const pidMatch = window.location.pathname.match(/\/post\/([^/?#]+)/);
-                if (pidMatch) {
-                    const currentPid = pidMatch[1];
-                    const postLink = document.querySelector('a[href*="/post/' + currentPid + '"]');
-                    if (postLink) {
-                        let el = postLink;
-                        for (let i = 0; i < 30; i++) {
-                            if (!el.parentElement || el.parentElement === document.body) break;
-                            const parent = el.parentElement;
-                            const siblings = Array.from(parent.children);
-                            const elIdx = siblings.indexOf(el);
-
-                            if (elIdx >= 0 && elIdx < siblings.length - 1) {
-                                // Check if following siblings contain links to different
-                                // posts by any user (feed continuation)
-                                let hasFeed = false;
-                                for (let j = elIdx + 1; j < siblings.length; j++) {
-                                    const links = siblings[j].querySelectorAll(
-                                        'a[href*="/post/"]'
-                                    );
-                                    for (const lnk of links) {
-                                        if (!(lnk.getAttribute('href') || '').includes(currentPid)) {
-                                            hasFeed = true;
-                                            break;
-                                        }
-                                    }
-                                    if (hasFeed) break;
-                                }
-
-                                // Height check: ensure we're at thread level, not reply level
-                                if (hasFeed && el.getBoundingClientRect().height > 400) {
-                                    for (let j = siblings.length - 1; j > elIdx; j--) {
-                                        siblings[j].remove();
-                                    }
-                                    break;
-                                }
-                            }
-                            el = parent;
-                        }
-                    }
-                }
-            }
-        }
-    """, username)
+    # Clean up DOM for a focused screenshot (see clean_post.js).
+    status = page.evaluate(CLEAN_POST_JS, username)
     page.wait_for_timeout(500)
+
+    # Sanity check: if filtering left almost nothing (main post lost, or the page
+    # collapsed to a tiny height), reload the page and screenshot it unfiltered so
+    # at least something usable is captured.
+    too_small = (
+        not status
+        or not status.get("ok")
+        or (status.get("contentHeight") or 0) < 200
+    )
+    if too_small:
+        print(f"    [fallback] cleanup produced unusable page (status={status}); "
+              f"reloading for unfiltered full-page screenshot")
+        page.goto(post_url, wait_until="networkidle", timeout=60000)
+        page.wait_for_timeout(3000)
+        page.screenshot(path=filepath, full_page=True)
+        print(f"    Saved (fallback): {filepath}")
+        return True
 
     # Calculate content bounds: crop top blank space and trailing whitespace
     bounds = page.evaluate("""
@@ -473,6 +298,11 @@ def run_once():
         context = browser.new_context(
             viewport=VIEWPORT,
             user_agent=USER_AGENT,
+            # Force English UI so the hardcoded label matching in clean_post.js
+            # ("Replying to", "Related threads", etc.) is reliable regardless of
+            # the host machine's locale.
+            locale="en-US",
+            extra_http_headers={"Accept-Language": "en-US"},
         )
         page = context.new_page()
 
